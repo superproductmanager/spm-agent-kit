@@ -506,6 +506,7 @@ function createListener(cfg, deps) {
       author_name: authorIsActor && typeof c.author_display_name === 'string' ? c.author_display_name : null,
       excerpt: Array.from(body).slice(0, EXCERPT_CHARS).join(''),
       via,
+      comment_via: c && typeof c.via === 'string' ? c.via : null, // TT4-KIT: how the comment was written ("mcp" connector, null app), copied from the comment object the same read returned
       ...(it.type === 'board' ? withTaskId(replyWiring(ev, c, body), c) : replyWiring(ev, c, body)),
     };
   }
@@ -1113,9 +1114,9 @@ const fakeJwt = (pl) => `${b64u({ alg: 'RS256', typ: 'JWT' })}.${b64u(pl)}.${b64
 const sidFor = (doc) => crypto.createHash('sha256').update('fake-signal-secret|' + doc).digest('hex');
 const INBOX_SID = sidFor('fake-inbox-signal'); // B10: the caller's own inbox signal (the feed reply carries it; the marker is published on it)
 const ISO_IST_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\+05:30$/;
-const BOARD_KEYS = ['t', 'item_type', 'item_id', 'seq', 'kind', 'comment_id', 'author_kind', 'author_name', 'excerpt', 'via', 'parent_id', 'thread_root_id', 'task_id', 'body']; // body_truncated follows body only when cut
-const MAP_KEYS = ['t', 'item_type', 'item_id', 'seq', 'kind', 'comment_id', 'author_kind', 'author_name', 'excerpt', 'via', 'parent_id', 'thread_root_id', 'body'];
-const EVENT_KEYS = ['t', 'document_id', 'seq', 'kind', 'comment_id', 'author_kind', 'author_name', 'excerpt', 'via', 'parent_id', 'thread_root_id', 'body']; // body_truncated follows body only when the body was cut
+const BOARD_KEYS = ['t', 'item_type', 'item_id', 'seq', 'kind', 'comment_id', 'author_kind', 'author_name', 'excerpt', 'via', 'comment_via', 'parent_id', 'thread_root_id', 'task_id', 'body']; // body_truncated follows body only when cut
+const MAP_KEYS = ['t', 'item_type', 'item_id', 'seq', 'kind', 'comment_id', 'author_kind', 'author_name', 'excerpt', 'via', 'comment_via', 'parent_id', 'thread_root_id', 'body'];
+const EVENT_KEYS = ['t', 'document_id', 'seq', 'kind', 'comment_id', 'author_kind', 'author_name', 'excerpt', 'via', 'comment_via', 'parent_id', 'thread_root_id', 'body']; // body_truncated follows body only when the body was cut
 
 function newWorld() {
   const W = {
@@ -1169,7 +1170,7 @@ function newWorld() {
     const actor = o.actor || HUMAN;
     const cid = o.commentId || crypto.randomUUID();
     if (verb === 'comment.deleted') d.comments.delete(cid);
-    else if (!d.comments.has(cid)) d.comments.set(cid, { id: cid, body: o.body === undefined ? 'x' : o.body, resolved_at: null, parent_id: o.parent || null, author_email: actor.email, author_kind: actor.kind, author_display_name: actor.name || null, reactions: {}, ...(d.type === 'document' ? {} : { target: o.target || d.target, created_at: new Date(W.clock.t).toISOString() }) });
+    else if (!d.comments.has(cid)) d.comments.set(cid, { id: cid, body: o.body === undefined ? 'x' : o.body, resolved_at: null, parent_id: o.parent || null, author_email: actor.email, author_kind: actor.kind, author_display_name: actor.name || null, reactions: {}, ...(o.via !== undefined ? { via: o.via } : {}), ...(d.type === 'document' ? {} : { target: o.target || d.target, created_at: new Date(W.clock.t).toISOString() }) });
     d.events.push({ seq, verb, at: new Date(W.clock.t).toISOString(), actor_email: actor.email, actor_type: actor.kind, object_id: cid, parent_object_id: o.parent || null, details: {} });
     if (o.publish !== false) { const sid = sidFor(docId + W.salt); W.markers.set(sid, { seq: o.markerSeq === undefined ? seq : o.markerSeq, at: new Date(W.clock.t).toISOString() }); W.notify(sid); }
     return seq;
@@ -1229,7 +1230,7 @@ function makeFakeServers() {
   const errBody = (code, message) => ({ error: code, code, message });
   const itemWire = (d, c, caller) => {
     if (!c) return null;
-    const tail = { author_kind: c.author_kind, author_is_you: c.author_email === caller, parent_id: c.parent_id, resolved_at: null, resolved_by_email: null, reactions: {}, mentions: [], can_resolve: false, can_delete: c.author_email === caller };
+    const tail = { author_kind: c.author_kind, author_is_you: c.author_email === caller, parent_id: c.parent_id, resolved_at: null, resolved_by_email: null, reactions: {}, mentions: [], can_resolve: false, can_delete: c.author_email === caller, ...(c.via !== undefined ? { via: c.via } : {}) };
     if (d.type === 'board') return { id: c.id, task_id: c.target, author_email: c.author_email, body: c.body, created_at: c.created_at, updated_at: null, author_display_name: c.author_display_name, ...tail };
     return { id: c.id, map_id: d.id, node_id: c.target, author_email: c.author_email, author_display_name: c.author_display_name, body: c.body, created_at: c.created_at, updated_at: null, ...tail };
   };
@@ -2298,6 +2299,49 @@ function defineCases(cases, env) {
     check(calls === 0, `${calls} call(s) before a usage error`);
   });
 
+  // comment_via on every event line, copied from the comment's own via ("mcp" from the connector, null from the app or when the key is missing); the via key (marker/safety) is unchanged
+  const TT4_EVENT_KEYS = ['t', 'document_id', 'seq', 'kind', 'comment_id', 'author_kind', 'author_name', 'excerpt', 'via', 'comment_via', 'parent_id', 'thread_root_id', 'body'];
+  const TT4_C1 = '00000000-0000-4000-8000-0000000000e1';
+  tc('TT4a', 'comment_via: a DOCUMENT event whose comment has via "mcp": the line carries comment_via "mcp" right after via, the via key is still "marker", every other key keeps its value', async () => {
+    const body = 'Hello agent, from the connector';
+    const r = await runCase(env, { id: 'TT4a', world: (W) => W.addDoc(DOC_A, 3), cursor: { [DOC_A]: 3 }, mode: 'once', at: [[4000, (W) => W.addEvent(DOC_A, { actor: HUMAN, body, via: 'mcp' })]] });
+    check(r.code === 0 && r.events.length === 1, `exit ${r.code} lines ${r.outs.join(' | ')}`);
+    const ev = r.events[0];
+    check(same(Object.keys(ev), TT4_EVENT_KEYS), `keys ${Object.keys(ev)}`);
+    check(ev.comment_via === 'mcp' && ev.via === 'marker' && ev.seq === 4 && ev.kind === 'comment.created' && ev.document_id === DOC_A && ev.author_kind === 'human' && ev.author_name === 'Person Fake' && ev.excerpt === body && ev.body === body && ev.parent_id === null && ev.thread_root_id !== undefined, `line ${r.outs[0]}`);
+  });
+  tc('TT4b', 'comment_via: a BOARD event whose comment has via "mcp" carries comment_via "mcp"; the board keys keep their order with comment_via after via', async () => {
+    const body = 'Hello agent, from the connector';
+    const r = await runCase(env, { id: 'TT4b', boards: [BOARD_A], world: (W) => W.addItem('board', BOARD_A, 3), cursor: { [bkey(BOARD_A)]: 3 }, mode: 'once', at: [[4000, (W) => W.addEvent(bkey(BOARD_A), { actor: HUMAN, body, commentId: TT4_C1, via: 'mcp' })]] });
+    check(r.code === 0 && r.events.length === 1, `exit ${r.code} lines ${r.outs.join(' | ')}`);
+    const ev = r.events[0];
+    check(ev.comment_via === 'mcp' && ev.via === 'marker' && ev.task_id === TASK_A && ev.item_type === 'board' && ev.comment_id === TT4_C1 && ev.body === body, `line ${r.outs[0]}`);
+    check(Object.keys(ev).indexOf('comment_via') === Object.keys(ev).indexOf('via') + 1, `order ${Object.keys(ev)}`);
+  });
+  tc('TT4c', 'comment_via: a MAP event whose comment has via "mcp" carries comment_via "mcp"', async () => {
+    const r = await runCase(env, { id: 'TT4c', maps: [MAP_A], world: (W) => W.addItem('map', MAP_A, 3), mode: 'once', at: [[4000, (W) => W.addEvent(mkey(MAP_A), { actor: HUMAN, body: 'a box comment', commentId: TT4_C1, via: 'mcp' })]] });
+    check(r.code === 0 && r.events.length === 1, `exit ${r.code} lines ${r.outs.join(' | ')}`);
+    check(r.events[0].comment_via === 'mcp' && r.events[0].via === 'marker' && r.events[0].item_type === 'map', `line ${r.outs[0]}`);
+  });
+  tc('TT4d', 'comment_via: via null (the app wrote it) gives comment_via null, the key is present, via stays "marker"', async () => {
+    const r = await runCase(env, { id: 'TT4d', world: (W) => W.addDoc(DOC_A, 3), cursor: { [DOC_A]: 3 }, mode: 'once', at: [[4000, (W) => W.addEvent(DOC_A, { actor: HUMAN, body: 'from the app', via: null })]] });
+    check(r.events.length === 1, `lines ${r.outs.join(' | ')}`);
+    const ev = r.events[0];
+    check(same(Object.keys(ev), TT4_EVENT_KEYS) && ev.comment_via === null && ev.via === 'marker', `keys ${Object.keys(ev)} line ${r.outs[0]}`);
+  });
+  tc('TT4e', 'comment_via: a comment with NO via key at all gives comment_via null (key present)', async () => {
+    const r = await runCase(env, { id: 'TT4e', world: (W) => { W.addDoc(DOC_A, 3); W.addEvent(DOC_A, { actor: HUMAN, body: 'old app comment', publish: false }); }, cursor: { [DOC_A]: 3 }, mode: 'once' });
+    check(r.events.length === 1, `lines ${r.outs.join(' | ')}`);
+    const ev = r.events[0];
+    check(same(Object.keys(ev), TT4_EVENT_KEYS) && ev.comment_via === null, `comment_via ${ev.comment_via} keys ${Object.keys(ev).length}`);
+  });
+  tc('TT4f', 'comment_via: a NOTICE line from the feed has NO comment_via key; its keys are exactly the pre-change list', async () => {
+    const row = { id: crypto.randomUUID(), seq: 5, item: { type: 'document', id: DOC_A }, reason: 'mention', lane: 'mentions', verb: 'comment.created', object: { type: 'comment', id: TT4_C1 }, thread_id: null, target: null, item_seq: 4, actor: { kind: 'human' } };
+    const line = noticeLine(row, T0);
+    check(line && same(Object.keys(line), ['t', 'kind', 'notification_id', 'seq', 'reason', 'lane', 'verb', 'item', 'comment_id', 'thread_root_id', 'task_id', 'target', 'item_seq', 'actor_kind']), `notice keys ${line && Object.keys(line)}`);
+    check(line && !('comment_via' in line) && line.kind === 'notice' && line.comment_id === TT4_C1 && line.seq === 5, `notice ${JSON.stringify(line)}`);
+  });
+
   tc('T49', 'a BOARD: baseline read, marker, since-cursor read through GET /boardsApi/boards/<id>/comment-events?since=<n> with the key and the typed address only (no Origin, no body); the line carries item_type, item_id and task_id in the documented order; cursor key board:<id>', async () => {
     const body = 'Hello agent, please look at the task';
     const r = await runCase(env, { id: 'T49', boards: [BOARD_A], world: (W) => W.addItem('board', BOARD_A, 3), cursor: { [bkey(BOARD_A)]: 3 }, mode: 'once', at: [[4000, (W) => W.addEvent(bkey(BOARD_A), { actor: HUMAN, body, commentId: C1 })]] });
@@ -2428,9 +2472,9 @@ function defineCases(cases, env) {
 
   tc('T58', 'an existing DOCUMENT is byte-identical to the build before this lane: the golden lines (top-level, reply, deleted, reset) and the cursor file text are pinned as literal strings', async () => {
     const G = [
-      '{"t":"2026-10-04T11:30:04+05:30","document_id":"00000000-0000-4000-8000-000000000001","seq":4,"kind":"comment.created","comment_id":"00000000-0000-4000-8000-000000000009","author_kind":"human","author_name":"Person Fake","excerpt":"Hello agent, please look at item 70","via":"marker","parent_id":null,"thread_root_id":"00000000-0000-4000-8000-000000000009","body":"Hello agent, please look at item 70"}',
-      '{"t":"2026-10-04T11:30:04+05:30","document_id":"00000000-0000-4000-8000-000000000001","seq":5,"kind":"comment.created","comment_id":"00000000-0000-4000-8000-00000000000a","author_kind":"human","author_name":"Person Fake","excerpt":"a reply","via":"marker","parent_id":"00000000-0000-4000-8000-000000000009","thread_root_id":"00000000-0000-4000-8000-000000000009","body":"a reply"}',
-      '{"t":"2026-10-04T11:30:04+05:30","document_id":"00000000-0000-4000-8000-000000000001","seq":6,"kind":"comment.deleted","comment_id":"00000000-0000-4000-8000-00000000000b","author_kind":"agent","author_name":null,"excerpt":"","via":"marker","parent_id":null,"thread_root_id":null,"body":""}',
+      '{"t":"2026-10-04T11:30:04+05:30","document_id":"00000000-0000-4000-8000-000000000001","seq":4,"kind":"comment.created","comment_id":"00000000-0000-4000-8000-000000000009","author_kind":"human","author_name":"Person Fake","excerpt":"Hello agent, please look at item 70","via":"marker","comment_via":null,"parent_id":null,"thread_root_id":"00000000-0000-4000-8000-000000000009","body":"Hello agent, please look at item 70"}',
+      '{"t":"2026-10-04T11:30:04+05:30","document_id":"00000000-0000-4000-8000-000000000001","seq":5,"kind":"comment.created","comment_id":"00000000-0000-4000-8000-00000000000a","author_kind":"human","author_name":"Person Fake","excerpt":"a reply","via":"marker","comment_via":null,"parent_id":"00000000-0000-4000-8000-000000000009","thread_root_id":"00000000-0000-4000-8000-000000000009","body":"a reply"}',
+      '{"t":"2026-10-04T11:30:04+05:30","document_id":"00000000-0000-4000-8000-000000000001","seq":6,"kind":"comment.deleted","comment_id":"00000000-0000-4000-8000-00000000000b","author_kind":"agent","author_name":null,"excerpt":"","via":"marker","comment_via":null,"parent_id":null,"thread_root_id":null,"body":""}',
     ];
     const r = await runCase(env, { id: 'T58', world: (W) => W.addDoc(DOC_A, 3), cursor: { [DOC_A]: 3 }, mode: 'once', at: [[4000, (W) => { W.addEvent(DOC_A, { actor: HUMAN, body: 'Hello agent, please look at item 70', commentId: C1 }); W.addEvent(DOC_A, { actor: HUMAN, body: 'a reply', commentId: C2, parent: C1 }); W.addEvent(DOC_A, { actor: OTHER, verb: 'comment.deleted', commentId: C3 }); }]] });
     check(same(r.outs, G), `document lines changed:\n${r.outs.join('\n')}`);
