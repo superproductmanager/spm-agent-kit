@@ -6,7 +6,7 @@ Action needed: yes. An admin replaces the setup line in the Claude environment's
 
 ### Changes
 
-- Event lines carry comment_via: how the comment was written. "mcp" means the SPM connector wrote it; null means the app did. Notice lines are unchanged.
+- Event lines carry comment_via: how the comment was written. "mcp" means the SPM connector wrote it; null means the app did. Notice lines are unchanged. A deleted comment also gives null.
 
 ## 0.4.1
 

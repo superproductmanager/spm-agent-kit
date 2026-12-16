@@ -52,13 +52,13 @@
  * (7) SIGTERM and SIGINT stop cleanly: the cursor is saved, every signal listen is cancelled, terminate(db) then deleteApp(app) run, and the process ends by itself with no forced exit.
  *
  * BOARD AND MAP LINES: a DOCUMENT line is exactly as before. A board or map line has the same keys in the same order with document_id replaced by item_type ("board" or "map") and item_id (the board or map uuid):
- * { t, item_type, item_id, seq, kind, comment_id, author_kind, author_name, excerpt, via, parent_id, thread_root_id, [task_id,] body[, body_truncated] }; a BOARD line also carries task_id, right after thread_root_id: the task the
+ * { t, item_type, item_id, seq, kind, comment_id, author_kind, author_name, excerpt, via, comment_via, parent_id, thread_root_id, [task_id,] body[, body_truncated] }; a BOARD line also carries task_id, right after thread_root_id: the task the
  * comment is on (the comment the same events read returns carries it; null for a deleted comment, whose comment is gone), the id to post a reply under with agent-reply.cjs --task. A MAP line has no task_id: item_id is the map
  * (agent-reply.cjs --map). A reset line is { t, item_type, item_id, reset: true, latest }. Everything below about document lines holds for item lines too.
  *
- * OUTPUT LINES (stdout, one JSON object per line): an event { t, document_id, seq, kind, comment_id, author_kind, author_name, excerpt, via, parent_id, thread_root_id, body[, body_truncated] } (kind = the event verb; author_kind = the
+ * OUTPUT LINES (stdout, one JSON object per line): an event { t, document_id, seq, kind, comment_id, author_kind, author_name, excerpt, via, comment_via, parent_id, thread_root_id, body[, body_truncated] } (kind = the event verb; author_kind = the
  * ACTOR's kind (events carry actor_type even for deletes); author_name = the comment author's display name only when that author is the actor, else null; excerpt = the first 160
- * characters of the current comment body, "" when the comment no longer exists; via = which path found the event: "marker" (read after a marker bump), "safety" (the catch-up read: the first server snapshot after a (re)subscription, a clock jump, or a document that was behind at the start));
+ * characters of the current comment body, "" when the comment no longer exists; via = which path found the event: "marker" (read after a marker bump), "safety" (the catch-up read: the first server snapshot after a (re)subscription, a clock jump, or a document that was behind at the start)); comment_via = how the comment was written: "mcp" when the SPM connector wrote it, null when the app wrote it or the comment no longer exists (a deleted comment);
  * REPLY WIRING: parent_id = the comment's parent comment id, or null
  * for a top-level comment; thread_root_id = the parent_id when the comment is a reply, else the comment's own id (the id to post a reply UNDER: replies are one level deep only);
  * thread_root_id is null when it cannot be known, for example a DELETED comment (the events read returns no current comment, so parent_id is null too and body is ""); body = the FULL
@@ -506,7 +506,7 @@ function createListener(cfg, deps) {
       author_name: authorIsActor && typeof c.author_display_name === 'string' ? c.author_display_name : null,
       excerpt: Array.from(body).slice(0, EXCERPT_CHARS).join(''),
       via,
-      comment_via: c && typeof c.via === 'string' ? c.via : null, // TT4-KIT: how the comment was written ("mcp" connector, null app), copied from the comment object the same read returned
+      comment_via: c && typeof c.via === 'string' ? c.via : null, // how the comment was written: "mcp" when the SPM connector wrote it, null when the app did or the comment is gone
       ...(it.type === 'board' ? withTaskId(replyWiring(ev, c, body), c) : replyWiring(ev, c, body)),
     };
   }
@@ -2300,46 +2300,46 @@ function defineCases(cases, env) {
   });
 
   // comment_via on every event line, copied from the comment's own via ("mcp" from the connector, null from the app or when the key is missing); the via key (marker/safety) is unchanged
-  const TT4_EVENT_KEYS = ['t', 'document_id', 'seq', 'kind', 'comment_id', 'author_kind', 'author_name', 'excerpt', 'via', 'comment_via', 'parent_id', 'thread_root_id', 'body'];
-  const TT4_C1 = '00000000-0000-4000-8000-0000000000e1';
-  tc('TT4a', 'comment_via: a DOCUMENT event whose comment has via "mcp": the line carries comment_via "mcp" right after via, the via key is still "marker", every other key keeps its value', async () => {
+  const COMMENT_VIA_EVENT_KEYS = ['t', 'document_id', 'seq', 'kind', 'comment_id', 'author_kind', 'author_name', 'excerpt', 'via', 'comment_via', 'parent_id', 'thread_root_id', 'body'];
+  const COMMENT_VIA_C1 = '00000000-0000-4000-8000-0000000000e1';
+  tc('T84a', 'comment_via: a DOCUMENT event whose comment has via "mcp": the line carries comment_via "mcp" right after via, the via key is still "marker", every other key keeps its value', async () => {
     const body = 'Hello agent, from the connector';
-    const r = await runCase(env, { id: 'TT4a', world: (W) => W.addDoc(DOC_A, 3), cursor: { [DOC_A]: 3 }, mode: 'once', at: [[4000, (W) => W.addEvent(DOC_A, { actor: HUMAN, body, via: 'mcp' })]] });
+    const r = await runCase(env, { id: 'T84a', world: (W) => W.addDoc(DOC_A, 3), cursor: { [DOC_A]: 3 }, mode: 'once', at: [[4000, (W) => W.addEvent(DOC_A, { actor: HUMAN, body, via: 'mcp' })]] });
     check(r.code === 0 && r.events.length === 1, `exit ${r.code} lines ${r.outs.join(' | ')}`);
     const ev = r.events[0];
-    check(same(Object.keys(ev), TT4_EVENT_KEYS), `keys ${Object.keys(ev)}`);
+    check(same(Object.keys(ev), COMMENT_VIA_EVENT_KEYS), `keys ${Object.keys(ev)}`);
     check(ev.comment_via === 'mcp' && ev.via === 'marker' && ev.seq === 4 && ev.kind === 'comment.created' && ev.document_id === DOC_A && ev.author_kind === 'human' && ev.author_name === 'Person Fake' && ev.excerpt === body && ev.body === body && ev.parent_id === null && ev.thread_root_id !== undefined, `line ${r.outs[0]}`);
   });
-  tc('TT4b', 'comment_via: a BOARD event whose comment has via "mcp" carries comment_via "mcp"; the board keys keep their order with comment_via after via', async () => {
+  tc('T84b', 'comment_via: a BOARD event whose comment has via "mcp" carries comment_via "mcp"; the board keys keep their order with comment_via after via', async () => {
     const body = 'Hello agent, from the connector';
-    const r = await runCase(env, { id: 'TT4b', boards: [BOARD_A], world: (W) => W.addItem('board', BOARD_A, 3), cursor: { [bkey(BOARD_A)]: 3 }, mode: 'once', at: [[4000, (W) => W.addEvent(bkey(BOARD_A), { actor: HUMAN, body, commentId: TT4_C1, via: 'mcp' })]] });
+    const r = await runCase(env, { id: 'T84b', boards: [BOARD_A], world: (W) => W.addItem('board', BOARD_A, 3), cursor: { [bkey(BOARD_A)]: 3 }, mode: 'once', at: [[4000, (W) => W.addEvent(bkey(BOARD_A), { actor: HUMAN, body, commentId: COMMENT_VIA_C1, via: 'mcp' })]] });
     check(r.code === 0 && r.events.length === 1, `exit ${r.code} lines ${r.outs.join(' | ')}`);
     const ev = r.events[0];
-    check(ev.comment_via === 'mcp' && ev.via === 'marker' && ev.task_id === TASK_A && ev.item_type === 'board' && ev.comment_id === TT4_C1 && ev.body === body, `line ${r.outs[0]}`);
+    check(ev.comment_via === 'mcp' && ev.via === 'marker' && ev.task_id === TASK_A && ev.item_type === 'board' && ev.comment_id === COMMENT_VIA_C1 && ev.body === body, `line ${r.outs[0]}`);
     check(Object.keys(ev).indexOf('comment_via') === Object.keys(ev).indexOf('via') + 1, `order ${Object.keys(ev)}`);
   });
-  tc('TT4c', 'comment_via: a MAP event whose comment has via "mcp" carries comment_via "mcp"', async () => {
-    const r = await runCase(env, { id: 'TT4c', maps: [MAP_A], world: (W) => W.addItem('map', MAP_A, 3), mode: 'once', at: [[4000, (W) => W.addEvent(mkey(MAP_A), { actor: HUMAN, body: 'a box comment', commentId: TT4_C1, via: 'mcp' })]] });
+  tc('T84c', 'comment_via: a MAP event whose comment has via "mcp" carries comment_via "mcp"', async () => {
+    const r = await runCase(env, { id: 'T84c', maps: [MAP_A], world: (W) => W.addItem('map', MAP_A, 3), mode: 'once', at: [[4000, (W) => W.addEvent(mkey(MAP_A), { actor: HUMAN, body: 'a box comment', commentId: COMMENT_VIA_C1, via: 'mcp' })]] });
     check(r.code === 0 && r.events.length === 1, `exit ${r.code} lines ${r.outs.join(' | ')}`);
     check(r.events[0].comment_via === 'mcp' && r.events[0].via === 'marker' && r.events[0].item_type === 'map', `line ${r.outs[0]}`);
   });
-  tc('TT4d', 'comment_via: via null (the app wrote it) gives comment_via null, the key is present, via stays "marker"', async () => {
-    const r = await runCase(env, { id: 'TT4d', world: (W) => W.addDoc(DOC_A, 3), cursor: { [DOC_A]: 3 }, mode: 'once', at: [[4000, (W) => W.addEvent(DOC_A, { actor: HUMAN, body: 'from the app', via: null })]] });
+  tc('T84d', 'comment_via: via null (the app wrote it) gives comment_via null, the key is present, via stays "marker"', async () => {
+    const r = await runCase(env, { id: 'T84d', world: (W) => W.addDoc(DOC_A, 3), cursor: { [DOC_A]: 3 }, mode: 'once', at: [[4000, (W) => W.addEvent(DOC_A, { actor: HUMAN, body: 'from the app', via: null })]] });
     check(r.events.length === 1, `lines ${r.outs.join(' | ')}`);
     const ev = r.events[0];
-    check(same(Object.keys(ev), TT4_EVENT_KEYS) && ev.comment_via === null && ev.via === 'marker', `keys ${Object.keys(ev)} line ${r.outs[0]}`);
+    check(same(Object.keys(ev), COMMENT_VIA_EVENT_KEYS) && ev.comment_via === null && ev.via === 'marker', `keys ${Object.keys(ev)} line ${r.outs[0]}`);
   });
-  tc('TT4e', 'comment_via: a comment with NO via key at all gives comment_via null (key present)', async () => {
-    const r = await runCase(env, { id: 'TT4e', world: (W) => { W.addDoc(DOC_A, 3); W.addEvent(DOC_A, { actor: HUMAN, body: 'old app comment', publish: false }); }, cursor: { [DOC_A]: 3 }, mode: 'once' });
+  tc('T84e', 'comment_via: a comment with NO via key at all gives comment_via null (key present)', async () => {
+    const r = await runCase(env, { id: 'T84e', world: (W) => { W.addDoc(DOC_A, 3); W.addEvent(DOC_A, { actor: HUMAN, body: 'old app comment', publish: false }); }, cursor: { [DOC_A]: 3 }, mode: 'once' });
     check(r.events.length === 1, `lines ${r.outs.join(' | ')}`);
     const ev = r.events[0];
-    check(same(Object.keys(ev), TT4_EVENT_KEYS) && ev.comment_via === null, `comment_via ${ev.comment_via} keys ${Object.keys(ev).length}`);
+    check(same(Object.keys(ev), COMMENT_VIA_EVENT_KEYS) && ev.comment_via === null, `comment_via ${ev.comment_via} keys ${Object.keys(ev).length}`);
   });
-  tc('TT4f', 'comment_via: a NOTICE line from the feed has NO comment_via key; its keys are exactly the pre-change list', async () => {
-    const row = { id: crypto.randomUUID(), seq: 5, item: { type: 'document', id: DOC_A }, reason: 'mention', lane: 'mentions', verb: 'comment.created', object: { type: 'comment', id: TT4_C1 }, thread_id: null, target: null, item_seq: 4, actor: { kind: 'human' } };
+  tc('T84f', 'comment_via: a NOTICE line from the feed has NO comment_via key; its keys are exactly the pre-change list', async () => {
+    const row = { id: crypto.randomUUID(), seq: 5, item: { type: 'document', id: DOC_A }, reason: 'mention', lane: 'mentions', verb: 'comment.created', object: { type: 'comment', id: COMMENT_VIA_C1 }, thread_id: null, target: null, item_seq: 4, actor: { kind: 'human' } };
     const line = noticeLine(row, T0);
     check(line && same(Object.keys(line), ['t', 'kind', 'notification_id', 'seq', 'reason', 'lane', 'verb', 'item', 'comment_id', 'thread_root_id', 'task_id', 'target', 'item_seq', 'actor_kind']), `notice keys ${line && Object.keys(line)}`);
-    check(line && !('comment_via' in line) && line.kind === 'notice' && line.comment_id === TT4_C1 && line.seq === 5, `notice ${JSON.stringify(line)}`);
+    check(line && !('comment_via' in line) && line.kind === 'notice' && line.comment_id === COMMENT_VIA_C1 && line.seq === 5, `notice ${JSON.stringify(line)}`);
   });
 
   tc('T49', 'a BOARD: baseline read, marker, since-cursor read through GET /boardsApi/boards/<id>/comment-events?since=<n> with the key and the typed address only (no Origin, no body); the line carries item_type, item_id and task_id in the documented order; cursor key board:<id>', async () => {
